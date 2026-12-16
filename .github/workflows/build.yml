@@ -1,30 +1,124 @@
+name: Build No Bail VR APK
 
-name: Build APK
-on: [push, workflow_dispatch]
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: 17}
-      - name: Build
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
         run: |
-          unzip -oq game.zip -d g && cd g
-          B=https://github.com/godotengine/godot/releases/download/4.3-stable
-          curl -sLO $B/Godot_v4.3-stable_linux.x86_64.zip && unzip -q Godot_v4.3-stable_linux.x86_64.zip
-          curl -sLO $B/Godot_v4.3-stable_export_templates.tpz && unzip -q Godot_v4.3-stable_export_templates.tpz
-          mkdir -p ~/.local/share/godot/export_templates ~/.config/godot
-          mv templates ~/.local/share/godot/export_templates/4.3.stable
-          curl -sL -o v.zip https://github.com/GodotVR/godot_openxr_vendors/releases/download/3.1.2-stable/godotopenxrvendorsaddon.zip
-          unzip -q v.zip -d v && mkdir -p addons && cp -r "$(find v -type d -name godotopenxrvendors | head -1)" addons/
-          keytool -genkeypair -keystore ~/debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -validity 9999 -dname CN=Debug
-          printf '[gd_resource type="EditorSettings" format=3]\n[resource]\nexport/android/android_sdk_path="%s"\nexport/android/java_sdk_path="%s"\nexport/android/debug_keystore="%s/debug.keystore"\nexport/android/debug_keystore_user="androiddebugkey"\nexport/android/debug_keystore_pass="android"\n' "$ANDROID_HOME" "$JAVA_HOME" "$HOME" > ~/.config/godot/editor_settings-4.3.tres
-          G=./Godot_v4.3-stable_linux.x86_64
-          rm Godot*.zip *.tpz v.zip
-          $G --headless --import || true
-          $G --headless --install-android-build-template --export-debug Quest NoBailVR.apk
-          test -f NoBailVR.apk
-      - uses: actions/upload-artifact@v4
-        with: {name: NoBailVR, path: g/NoBailVR.apk}
- 
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Download Godot 4.3 and export templates
+        shell: bash
+        run: |
+          set -euxo pipefail
+          BASE="https://github.com/godotengine/godot/releases/download/4.3-stable"
+          curl -fL "$BASE/Godot_v4.3-stable_linux.x86_64.zip" -o godot.zip
+          unzip -q godot.zip -d godot-bin
+          GODOT="$(find godot-bin -type f -name 'Godot_v4.3-stable_linux.x86_64' -print -quit)"
+          test -n "$GODOT"
+          chmod +x "$GODOT"
+          echo "GODOT=$GODOT" >> "$GITHUB_ENV"
+
+          curl -fL "$BASE/Godot_v4.3-stable_export_templates.tpz" -o templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
+          unzip -q templates.tpz -d templates-unpacked
+          cp -a templates-unpacked/templates/. "$HOME/.local/share/godot/export_templates/4.3.stable/"
+
+      - name: Prepare No Bail VR project
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test -f game.zip
+          mkdir -p project
+          unzip -oq game.zip -d project
+          test -f project/project.godot
+          test -f project/export_presets.cfg
+
+          # Fill in fields required by Godot 4.3 when exporting Android.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("project/export_presets.cfg")
+          s = p.read_text()
+          marker = '[preset.0]\n'
+          if marker not in s:
+              raise SystemExit('Could not find [preset.0] in export_presets.cfg')
+          section, rest = s.split(marker, 1)
+          head, *tail = rest.split('[preset.0.options]', 1)
+          if 'include_filter=' not in head:
+              head += 'include_filter=""\n'
+          if 'exclude_filter=' not in head:
+              head += 'exclude_filter=""\n'
+          if tail:
+              options = tail[0]
+              # This project uses standard OpenXR features and does not call Meta vendor APIs.
+              # Avoid loading the optional vendor GDExtension that caused duplicate registrations.
+              lines = []
+              for line in options.splitlines():
+                  if line.startswith('gradle_build/use_gradle_build='):
+                      line = 'gradle_build/use_gradle_build=false'
+                  elif line.startswith('xr_features/enable_meta_plugin='):
+                      line = 'xr_features/enable_meta_plugin=false'
+                  lines.append(line)
+              options = '\n'.join(lines) + '\n'
+              s = section + marker + head + '[preset.0.options]' + options
+          else:
+              s = section + marker + head
+          p.write_text(s)
+          PY
+
+          keytool -genkeypair -keystore "$HOME/debug.keystore" -alias androiddebugkey \
+            -storepass android -keypass android -keyalg RSA -validity 9999 \
+            -dname "CN=No Bail VR Debug"
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Import project resources
+        shell: bash
+        run: |
+          set -euxo pipefail
+          "$GODOT" --headless --editor --path project --import --quit
+
+      - name: Export Quest APK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          (cd project && "$GODOT" --headless --path . --export-debug "Quest" NoBailVR.apk)
+          test -s project/NoBailVR.apk
+
+      - name: Upload No Bail VR APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoBailVR-Quest-APK
+          path: project/NoBailVR.apk
+          if-no-files-found: error
+          retention-days: 14
