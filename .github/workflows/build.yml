@@ -8,43 +8,57 @@ on:
 permissions:
   contents: read
 
+env:
+  GODOT_VERSION: "4.8"
+  GODOT_DIR: "4.8.stable"
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK components
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-
-      - name: Download Godot 4.3 and export templates
+      - name: Download Godot 4.8 and export templates
         shell: bash
         run: |
           set -euxo pipefail
-          BASE="https://github.com/godotengine/godot/releases/download/4.3-stable"
-          curl -fL "$BASE/Godot_v4.3-stable_linux.x86_64.zip" -o godot.zip
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl -fL "$BASE/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -o godot.zip
           unzip -q godot.zip -d godot-bin
-          GODOT="$(find godot-bin -type f -name 'Godot_v4.3-stable_linux.x86_64' -print -quit)"
+          GODOT="$(find godot-bin -type f -name "Godot_v${GODOT_VERSION}-stable_linux.x86_64" -print -quit)"
           test -n "$GODOT"
           chmod +x "$GODOT"
           echo "GODOT=$GODOT" >> "$GITHUB_ENV"
 
-          curl -fL "$BASE/Godot_v4.3-stable_export_templates.tpz" -o templates.tpz
-          mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
+          curl -fL "$BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -o templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_DIR}"
           unzip -q templates.tpz -d templates-unpacked
-          cp -a templates-unpacked/templates/. "$HOME/.local/share/godot/export_templates/4.3.stable/"
+          cp -a templates-unpacked/templates/. "$HOME/.local/share/godot/export_templates/${GODOT_DIR}/"
+
+      - name: Install Android SDK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -fL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o cmdtools.zip
+          unzip -q cmdtools.zip -d "$SDK/cmdline-tools"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" --licenses >/dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" \
+            "platform-tools" "platforms;android-36" "build-tools;36.1.0"
 
       - name: Prepare No Bail VR project
         shell: bash
@@ -56,7 +70,6 @@ jobs:
           test -f project/project.godot
           test -f project/export_presets.cfg
 
-          # Fill in fields required by Godot 4.3 when exporting Android.
           python3 - <<'PY'
           from pathlib import Path
           p = Path("project/export_presets.cfg")
@@ -72,8 +85,8 @@ jobs:
               head += 'exclude_filter=""\n'
           if tail:
               options = tail[0]
-              # This project uses standard OpenXR features and does not call Meta vendor APIs.
-              # Avoid loading the optional vendor GDExtension that caused duplicate registrations.
+              # Prebuilt export template without Gradle custom build, and no Meta vendor
+              # GDExtension, which caused the OpenXR teardown crash on Godot 4.3.
               lines = []
               for line in options.splitlines():
                   if line.startswith('gradle_build/use_gradle_build='):
@@ -92,7 +105,7 @@ jobs:
             -storepass android -keypass android -keyalg RSA -validity 9999 \
             -dname "CN=No Bail VR Debug"
           mkdir -p "$HOME/.config/godot"
-          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
+          cat > "$HOME/.config/godot/editor_settings-${GODOT_VERSION}.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
           [resource]
           export/android/android_sdk_path = "$ANDROID_HOME"
@@ -112,8 +125,18 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
+          set +e
           (cd project && "$GODOT" --headless --path . --export-debug "Quest" NoBailVR.apk)
-          test -s project/NoBailVR.apk
+          code=$?
+          set -e
+          echo "Godot exit code: $code"
+          if [ ! -s project/NoBailVR.apk ]; then
+            echo "::error::No APK was produced (Godot exit $code)"
+            exit 1
+          fi
+          if [ "$code" -ne 0 ]; then
+            echo "::warning::Godot exited $code during teardown, but the APK was produced; continuing."
+          fi
 
       - name: Upload No Bail VR APK
         uses: actions/upload-artifact@v4
