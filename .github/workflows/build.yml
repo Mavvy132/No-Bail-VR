@@ -35,7 +35,7 @@ jobs:
           GODOT="$(find godot-bin -type f -name "Godot_v${GODOT_VERSION}-stable_linux.x86_64" -print -quit)"
           test -n "$GODOT"
           chmod +x "$GODOT"
-          echo "GODOT=$GODOT" >> "$GITHUB_ENV"
+          echo "GODOT=$(realpath "$GODOT")" >> "$GITHUB_ENV"
 
           curl -fL "$BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -o templates.tpz
           mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_DIR}"
