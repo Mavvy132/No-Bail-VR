@@ -1,0 +1,30 @@
+
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - name: Build
+        run: |
+          unzip -oq game.zip -d g && cd g
+          B=https://github.com/godotengine/godot/releases/download/4.3-stable
+          curl -sLO $B/Godot_v4.3-stable_linux.x86_64.zip && unzip -q Godot_v4.3-stable_linux.x86_64.zip
+          curl -sLO $B/Godot_v4.3-stable_export_templates.tpz && unzip -q Godot_v4.3-stable_export_templates.tpz
+          mkdir -p ~/.local/share/godot/export_templates ~/.config/godot
+          mv templates ~/.local/share/godot/export_templates/4.3.stable
+          curl -sL -o v.zip https://github.com/GodotVR/godot_openxr_vendors/releases/download/3.1.2-stable/godotopenxrvendorsaddon.zip
+          unzip -q v.zip -d v && mkdir -p addons && cp -r "$(find v -type d -name godotopenxrvendors | head -1)" addons/
+          keytool -genkeypair -keystore ~/debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -validity 9999 -dname CN=Debug
+          printf '[gd_resource type="EditorSettings" format=3]\n[resource]\nexport/android/android_sdk_path="%s"\nexport/android/java_sdk_path="%s"\nexport/android/debug_keystore="%s/debug.keystore"\nexport/android/debug_keystore_user="androiddebugkey"\nexport/android/debug_keystore_pass="android"\n' "$ANDROID_HOME" "$JAVA_HOME" "$HOME" > ~/.config/godot/editor_settings-4.3.tres
+          G=./Godot_v4.3-stable_linux.x86_64
+          rm Godot*.zip *.tpz v.zip
+          $G --headless --import || true
+          $G --headless --install-android-build-template --export-debug Quest NoBailVR.apk
+          test -f NoBailVR.apk
+      - uses: actions/upload-artifact@v4
+        with: {name: NoBailVR, path: g/NoBailVR.apk}
+ 
